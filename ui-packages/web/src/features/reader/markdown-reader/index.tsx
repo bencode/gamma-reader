@@ -20,7 +20,7 @@ import { useFlowPosition } from './use-flow-position'
 
 const embeddedOutlineMinimumWidth = 640
 
-type MarkdownAppearance = {
+export type MarkdownAppearance = {
   preferences: MarkdownReadingPreferences
   controls: ReactNode
 }
@@ -218,8 +218,8 @@ export const MarkdownReader = ({
           </button>
         )}
         <div className={styles.toolbarEnd}>
-          {appearance?.controls}
           {controls}
+          {appearance?.controls}
         </div>
       </div>
       <div className={styles.stage}>

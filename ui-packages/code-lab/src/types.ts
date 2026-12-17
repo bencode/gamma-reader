@@ -13,7 +13,8 @@ export type CodeLabOutput =
   | Readonly<{ kind: 'stdout' | 'stderr' | 'text'; text: string }>
   | Readonly<{ kind: 'html'; html: string }>
   | Readonly<{ kind: 'latex'; latex: string }>
-  | Readonly<{ kind: 'image'; mediaType: 'image/png'; base64: string }>
+  | Readonly<{ kind: 'svg'; svg: string }>
+  | Readonly<{ kind: 'image'; mediaType: 'image/png'; base64: string; width?: number }>
 
 export type CodeLabExecutionResult = Readonly<{
   outputs: readonly CodeLabOutput[]

@@ -66,6 +66,7 @@ describe('run_lab_cells', () => {
         outputs: [
           { kind: 'stdout', text: 'a\n' },
           { kind: 'image', mediaType: 'image/png', base64: 'AA==' },
+          { kind: 'svg', svg: '<svg><rect/></svg>' },
         ],
         error: null,
       },
@@ -85,6 +86,7 @@ describe('run_lab_cells', () => {
           outputs: [
             { kind: 'stdout', text: 'a\n' },
             { kind: 'image', text: 'PNG image shown in the lab; you cannot see it.' },
+            { kind: 'svg', text: 'SVG graphic shown in the lab; you cannot see it.' },
           ],
         },
         {

@@ -64,6 +64,8 @@ const clipped = (text: string, maximumBytes: number) => {
 const outputText = (output: CodeLabOutput): LabOutput => {
   if (output.kind === 'html') return { kind: 'html', text: output.html }
   if (output.kind === 'latex') return { kind: 'latex', text: output.latex }
+  if (output.kind === 'svg')
+    return { kind: 'svg', text: 'SVG graphic shown in the lab; you cannot see it.' }
   if (output.kind === 'image')
     return { kind: 'image', text: 'PNG image shown in the lab; you cannot see it.' }
   return { kind: output.kind, text: output.text }
