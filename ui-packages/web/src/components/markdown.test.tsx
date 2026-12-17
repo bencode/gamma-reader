@@ -61,29 +61,81 @@ $$\boxed{A^\top A\hat{\mathbf x} = A^\top\mathbf b}$$`}
 
 </details>
 
-<details open><summary>默认展开</summary>
-单块正文 $x^2$
+<details open><summary>默认展开 \(Ax=b\)</summary>
+单块正文 \(x^2\) 与 \[y^2\]
 </details>
 
-<details onclick="alert(1)"><summary><script>alert(1)</script>危险</summary>
+<details><summary><script>alert(1)</script>安全标题</summary>
 
 <script>alert(2)</script>
+
+正文
+
+</details>
+
+<details onclick="alert(1)"><summary>非法属性</summary>
+
+内容
 
 </details>`}
       />,
     )
     const details = container.querySelectorAll('details.markdown-details')
-    expect(details).toHaveLength(2)
+    expect(details).toHaveLength(3)
     expect(details[0]).not.toHaveAttribute('open')
     expect(details[0]?.querySelector('summary.markdown-summary')).toHaveTextContent('解答')
     expect(details[0]?.querySelector('.katex')).not.toBeNull()
 
     expect(details[1]).toHaveAttribute('open')
-    expect(details[1]?.querySelector('summary.markdown-summary')).toHaveTextContent('默认展开')
-    expect(details[1]?.querySelector('.katex')).not.toBeNull()
+    expect(details[1]?.querySelector('summary.markdown-summary .katex')).not.toBeNull()
+    expect(details[1]?.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(3)
+
+    expect(details[2]?.querySelector('summary.markdown-summary')).toHaveTextContent('安全标题')
+    expect(details[2]).toHaveTextContent('正文')
 
     expect(container.querySelector('script')).toBeNull()
     expect(container.querySelector('[onclick]')).toBeNull()
+  })
+
+  it('handles adjacent, nested, summary-less, and streaming unclosed details without losing content', () => {
+    const { container } = render(
+      <Markdown
+        variant="chat"
+        text={`<details><summary>A</summary>foo</details>
+<details><summary>B</summary>bar</details>
+
+<details><summary>Outer</summary>
+<details><summary>Inner</summary>
+Nested body
+</details>
+</details>
+
+<details>
+Para 1
+
+Para 2
+</details>
+
+<details><summary>Streaming title</summary>
+
+Still streaming`}
+      />,
+    )
+    const topDetails = container.querySelectorAll(
+      ':scope > .markdown-content > details.markdown-details',
+    )
+    expect(topDetails).toHaveLength(4)
+    expect(topDetails[0]).toHaveTextContent('A')
+    expect(topDetails[0]).toHaveTextContent('foo')
+    expect(topDetails[1]).toHaveTextContent('B')
+    expect(topDetails[1]).toHaveTextContent('bar')
+    expect(topDetails[2]?.querySelector('details.markdown-details')).toHaveTextContent(
+      'Nested body',
+    )
+    expect(topDetails[3]).toHaveTextContent('Para 1')
+    expect(topDetails[3]).toHaveTextContent('Para 2')
+    expect(container).toHaveTextContent('Streaming title')
+    expect(container).toHaveTextContent('Still streaming')
   })
 
   it('accepts component and plugin extensions while keeping default math and links', () => {

@@ -52,6 +52,7 @@ let cjkFontRegistration: Promise<void> | null = null
 
 const pythonExecutor = `
 import base64
+import importlib.util
 import io
 import sys
 import traceback
@@ -59,6 +60,10 @@ from pyodide.code import eval_code_async
 
 _gamma_lab_globals = {'__name__': '__main__'}
 _gamma_lab_cjk_font_name = None
+_gamma_lab_active_images = None
+
+def _gamma_lab_has_matplotlib():
+    return 'matplotlib' in sys.modules or importlib.util.find_spec('matplotlib') is not None
 
 def _gamma_lab_ensure_cjk_fallback():
     if not _gamma_lab_cjk_font_name:
@@ -80,26 +85,6 @@ def _gamma_lab_ensure_cjk_fallback():
         matplotlib.rcParams['font.sans-serif'] = sans
     matplotlib.rcParams['axes.unicode_minus'] = False
 
-def _gamma_lab_register_cjk_font(path):
-    global _gamma_lab_cjk_font_name
-    import matplotlib.font_manager as fm
-    import matplotlib.pyplot
-    fm.fontManager.addfont(path)
-    _gamma_lab_cjk_font_name = fm.FontProperties(fname=path).get_name()
-    _gamma_lab_ensure_cjk_fallback()
-
-def _gamma_lab_latex(value):
-    # Classes carry an unbound _repr_latex_; only instances follow the Jupyter protocol.
-    repr_latex = None if isinstance(value, type) else getattr(value, '_repr_latex_', None)
-    if not callable(repr_latex):
-        return None
-    try:
-        latex = repr_latex()
-    except Exception:
-        traceback.print_exc(file=sys.stderr)
-        return None
-    return latex.strip().strip('$').strip() if isinstance(latex, str) else None
-
 def _gamma_lab_capture_open_figures(captured):
     if 'matplotlib.pyplot' not in sys.modules:
         return
@@ -120,12 +105,44 @@ def _gamma_lab_capture_open_figures(captured):
     finally:
         plt.close('all')
 
+def _gamma_lab_show(*_args, **_kwargs):
+    if _gamma_lab_active_images is not None:
+        _gamma_lab_capture_open_figures(_gamma_lab_active_images)
+
+def _gamma_lab_install_show_hook():
+    pyplot_module = sys.modules.get('matplotlib.pyplot')
+    if pyplot_module is not None and pyplot_module.show is not _gamma_lab_show:
+        pyplot_module.show = _gamma_lab_show
+
+def _gamma_lab_register_cjk_font(path):
+    global _gamma_lab_cjk_font_name
+    import matplotlib.font_manager as fm
+    import matplotlib.pyplot
+    fm.fontManager.addfont(path)
+    _gamma_lab_cjk_font_name = fm.FontProperties(fname=path).get_name()
+    _gamma_lab_ensure_cjk_fallback()
+    _gamma_lab_install_show_hook()
+
+def _gamma_lab_latex(value):
+    # Classes carry an unbound _repr_latex_; only instances follow the Jupyter protocol.
+    repr_latex = None if isinstance(value, type) else getattr(value, '_repr_latex_', None)
+    if not callable(repr_latex):
+        return None
+    try:
+        latex = repr_latex()
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        return None
+    return latex.strip().strip('$').strip() if isinstance(latex, str) else None
+
 async def _gamma_lab_execute(source):
+    global _gamma_lab_active_images
     stdout_buffer = io.StringIO()
     stderr_buffer = io.StringIO()
     previous_stdout, previous_stderr = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = stdout_buffer, stderr_buffer
     captured_images = []
+    _gamma_lab_active_images = captured_images
     result = {
         'stdout': '',
         'stderr': '',
@@ -136,15 +153,11 @@ async def _gamma_lab_execute(source):
         'error': None,
     }
 
-    previous_show = None
-    pyplot_module = sys.modules.get('matplotlib.pyplot')
-    if pyplot_module is not None:
-        previous_show = pyplot_module.show
-        pyplot_module.show = lambda *_args, **_kwargs: _gamma_lab_capture_open_figures(captured_images)
-
     try:
         _gamma_lab_ensure_cjk_fallback()
+        _gamma_lab_install_show_hook()
         value = await eval_code_async(source, globals=_gamma_lab_globals, filename='<cell>')
+        _gamma_lab_install_show_hook()
         if value is not None:
             if hasattr(value, 'to_html') and hasattr(value, 'columns'):
                 try:
@@ -167,8 +180,10 @@ async def _gamma_lab_execute(source):
     except Exception:
         result['error'] = traceback.format_exc()
     finally:
-        if pyplot_module is not None and previous_show is not None:
-            pyplot_module.show = previous_show
+        _gamma_lab_active_images = None
+        pyplot_module = sys.modules.get('matplotlib.pyplot')
+        if pyplot_module is not None:
+            pyplot_module.close('all')
         sys.stdout, sys.stderr = previous_stdout, previous_stderr
         result['stdout'] = stdout_buffer.getvalue()
         result['stderr'] = stderr_buffer.getvalue()
@@ -186,18 +201,13 @@ const stringArray = (value: unknown): string[] =>
 export const normalizePythonResult = (value: unknown): PythonResult => {
   const record =
     value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {}
-  const images = stringArray(record.imagesPngBase64)
-  if (images.length === 0) {
-    const legacy = optionalString(record.imagePngBase64)
-    if (legacy) images.push(legacy)
-  }
   return {
     stdout: requireString(record.stdout),
     stderr: requireString(record.stderr),
     valueText: optionalString(record.valueText),
     valueHtml: optionalString(record.valueHtml),
     valueLatex: optionalString(record.valueLatex),
-    imagesPngBase64: images,
+    imagesPngBase64: stringArray(record.imagesPngBase64),
     error: optionalString(record.error),
   }
 }
@@ -215,17 +225,12 @@ export const pythonResultToOutputs = (result: PythonResult): CodeLabOutput[] => 
   return outputs
 }
 
-export const needsMatplotlibFont = (source: string): boolean =>
-  /\b(?:matplotlib|mpl_toolkits|seaborn|pylab)\b/.test(source)
-
 const ensureMatplotlibCjkFont = async (
   runtime: Pyodide,
-  source: string,
   progress: RuntimeProgress,
 ): Promise<void> => {
   if (cjkFontRegistration) return cjkFontRegistration
-  const imported = Boolean(runtime.runPython("'matplotlib' in __import__('sys').modules"))
-  if (!imported && !needsMatplotlibFont(source)) return
+  if (!runtime.runPython('_gamma_lab_has_matplotlib()')) return
 
   cjkFontRegistration = (async () => {
     progress('Loading CJK font for charts…')
@@ -292,7 +297,7 @@ const runPython = async (
     console.error('Pyodide could not preload one or more imported packages', error)
   }
 
-  await ensureMatplotlibCjkFont(runtime, source, progress)
+  await ensureMatplotlibCjkFont(runtime, progress)
 
   progress('Running Python…', 'running')
   const proxy = await executePython(runtime, source)

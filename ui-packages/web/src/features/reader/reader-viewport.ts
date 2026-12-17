@@ -99,7 +99,7 @@ const textRuns = (root: HTMLElement, clip: Clip) => {
     const parent = node instanceof HTMLElement ? node : node.parentElement
     if (parent && !parent.closest(auxiliaryTextSelector)) {
       const nextBlock = parent.closest(
-        'p,h1,h2,h3,h4,h5,h6,li,pre,td,th,.textLayer > span,[data-math-display="true"],[data-diagram-source]',
+        'p,h1,h2,h3,h4,h5,h6,li,pre,td,th,summary,.textLayer > span,[data-math-display="true"],[data-diagram-source]',
       )
       if (block !== nextBlock) {
         flush()

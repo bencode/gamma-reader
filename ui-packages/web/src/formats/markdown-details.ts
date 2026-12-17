@@ -1,89 +1,100 @@
-import type { Parent, PhrasingContent, Root, RootContent } from 'mdast'
+import type { Data, Parent, PhrasingContent, Root, RootContent } from 'mdast'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { type Plugin, unified } from 'unified'
 
-const OPEN_ATTR = String.raw`(?:\s+open(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)?`
-const OPEN_ONLY_RE = new RegExp(`^\\s*<details(${OPEN_ATTR})\\s*>\\s*$`, 'i')
-const OPEN_WITH_SUMMARY_RE = new RegExp(
-  `^\\s*<details(${OPEN_ATTR})\\s*>\\s*<summary>([\\s\\S]*?)<\\/summary>([\\s\\S]*)$`,
-  'i',
-)
-const SINGLE_BLOCK_RE = new RegExp(
-  `^\\s*<details(${OPEN_ATTR})\\s*>([\\s\\S]*?)<\\/details>\\s*$`,
-  'i',
-)
-const LEADING_SUMMARY_RE = /^\s*<summary>([\s\S]*?)<\/summary>\s*/i
-const SUMMARY_ONLY_RE = /^\s*<summary>([\s\S]*?)<\/summary>\s*$/i
-const CLOSE_RE = /^\s*<\/details>\s*$/i
-
-const inlineParser = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
-
-type DetailsNode = {
+export interface MarkdownDetailsNode extends Parent {
   type: 'markdownDetails'
-  data: {
+  data?: Data & {
     hName: 'details'
     hProperties: { open?: boolean }
   }
   children: RootContent[]
 }
 
-type SummaryNode = {
+export interface MarkdownSummaryNode extends Parent {
   type: 'markdownSummary'
-  data: {
+  data?: Data & {
     hName: 'summary'
+    hProperties?: Record<string, unknown>
   }
   children: PhrasingContent[]
 }
 
-const parseSummary = (raw: string): SummaryNode => {
-  const tree = inlineParser.parse(raw.trim())
-  const first = tree.children[0]
-  const children: PhrasingContent[] =
-    first && 'children' in first && first.type === 'paragraph'
-      ? (first.children as PhrasingContent[])
-      : [{ type: 'text', value: raw.trim() }]
-  return {
-    type: 'markdownSummary',
-    data: { hName: 'summary' },
-    children,
+declare module 'mdast' {
+  interface RootContentMap {
+    markdownDetails: MarkdownDetailsNode
+    markdownSummary: MarkdownSummaryNode
   }
 }
 
-const buildDetails = (open: boolean, summary: string | null, body: RootContent[]): DetailsNode => ({
+const OPEN_ATTR = String.raw`(?:\s+open(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)?`
+// Matches only whitelisted <details>, <summary>...</summary>, and </details> tags;
+// tags with any other attributes (e.g. onclick) do not match and stay inert raw HTML.
+const DETAILS_TOKEN_RE = new RegExp(
+  `<details(${OPEN_ATTR})\\s*>|<summary>([\\s\\S]*?)<\\/summary>|<\\/details\\s*>`,
+  'gi',
+)
+
+const fragmentParser = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
+
+type PrepareMarkdown = (source: string) => string
+
+const stripPositions = (node: Root | RootContent): void => {
+  if ('position' in node) delete node.position
+  if ('children' in node && Array.isArray(node.children)) {
+    for (const child of node.children) stripPositions(child as RootContent)
+  }
+}
+
+const parseFragment = (raw: string, prepare: PrepareMarkdown): RootContent[] => {
+  const trimmed = raw.trim()
+  if (!trimmed) return []
+  const tree = fragmentParser.parse(prepare(trimmed))
+  stripPositions(tree)
+  return tree.children
+}
+
+const BLOCKED_TAG_BODY_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi
+
+const parseSummaryPhrasing = (raw: string, prepare: PrepareMarkdown): PhrasingContent[] => {
+  const cleaned = raw.replace(BLOCKED_TAG_BODY_RE, '').trim()
+  if (!cleaned) return []
+  const nodes = parseFragment(cleaned, prepare)
+  const first = nodes[0]
+  if (nodes.length === 1 && first?.type === 'paragraph') return first.children
+  if (nodes.every(node => node.type === 'html')) return []
+  return [{ type: 'text', value: cleaned }]
+}
+
+const buildSummary = (raw: string, prepare: PrepareMarkdown): MarkdownSummaryNode => ({
+  type: 'markdownSummary',
+  data: { hName: 'summary' },
+  children: parseSummaryPhrasing(raw, prepare),
+})
+
+const buildDetails = (
+  open: boolean,
+  summary: string | null,
+  body: RootContent[],
+  prepare: PrepareMarkdown,
+): MarkdownDetailsNode => ({
   type: 'markdownDetails',
   data: {
     hName: 'details',
     hProperties: open ? { open: true } : {},
   },
-  children: [
-    ...(summary !== null ? [parseSummary(summary) as unknown as RootContent] : []),
-    ...body,
-  ],
+  children: [...(summary !== null ? [buildSummary(summary, prepare)] : []), ...body],
 })
-
-const parseSingleBlock = (open: boolean, inner: string): DetailsNode => {
-  let summary: string | null = null
-  let rest = inner
-  const summaryMatch = rest.match(LEADING_SUMMARY_RE)
-  if (summaryMatch) {
-    summary = summaryMatch[1] ?? ''
-    rest = rest.slice(summaryMatch[0].length)
-  }
-  const bodyTree = inlineParser.parse(rest.trim())
-  transformParent(bodyTree)
-  return buildDetails(open, summary, bodyTree.children)
-}
 
 type Frame = {
   open: boolean
   summary: string | null
-  openNode: RootContent
   children: RootContent[]
 }
 
-const transformParent = (parent: Parent): void => {
+const transformParent = (parent: Parent, prepare: PrepareMarkdown): void => {
   const output: RootContent[] = []
   const stack: Frame[] = []
 
@@ -93,78 +104,81 @@ const transformParent = (parent: Parent): void => {
     else output.push(node)
   }
 
+  const appendFragment = (raw: string) => {
+    for (const node of parseFragment(raw, prepare)) {
+      if ('children' in node && Array.isArray(node.children)) {
+        transformParent(node as Parent, prepare)
+      }
+      append(node)
+    }
+  }
+
   for (const child of parent.children as RootContent[]) {
     if (child.type === 'html') {
-      const value = child.value
+      DETAILS_TOKEN_RE.lastIndex = 0
+      const matches = [...child.value.matchAll(DETAILS_TOKEN_RE)]
+      if (matches.length > 0) {
+        let cursor = 0
+        for (const match of matches) {
+          const index = match.index ?? 0
+          const before = child.value.slice(cursor, index)
+          if (before.trim()) appendFragment(before)
 
-      // Self-contained single HTML block (no blank lines around body) without nested <details.
-      const single = value.match(SINGLE_BLOCK_RE)
-      if (single && !/<details\b/i.test(single[2] ?? '')) {
-        append(
-          parseSingleBlock(Boolean(single[1]?.trim()), single[2] ?? '') as unknown as RootContent,
-        )
-        continue
-      }
+          const rawTag = match[0]
+          if (/^<details\b/i.test(rawTag)) {
+            stack.push({
+              open: Boolean(match[1]?.trim()),
+              summary: null,
+              children: [],
+            })
+          } else if (/^<summary>/i.test(rawTag)) {
+            const top = stack.at(-1)
+            if (top && top.summary === null && top.children.length === 0) {
+              top.summary = match[2] ?? ''
+            } else {
+              appendFragment(match[2] ?? '')
+            }
+          } else if (stack.length > 0) {
+            const frame = stack.pop()
+            if (frame) {
+              append(buildDetails(frame.open, frame.summary, frame.children, prepare))
+            }
+          }
 
-      const openWithSummary = value.match(OPEN_WITH_SUMMARY_RE)
-      if (openWithSummary) {
-        const trailing = (openWithSummary[3] ?? '').trim()
-        const initialChildren = trailing ? inlineParser.parse(trailing).children : []
-        stack.push({
-          open: Boolean(openWithSummary[1]?.trim()),
-          summary: openWithSummary[2] ?? '',
-          openNode: child,
-          children: initialChildren,
-        })
-        continue
-      }
-
-      const openOnly = value.match(OPEN_ONLY_RE)
-      if (openOnly) {
-        stack.push({
-          open: Boolean(openOnly[1]?.trim()),
-          summary: null,
-          openNode: child,
-          children: [],
-        })
-        continue
-      }
-
-      const top = stack.at(-1)
-      if (top && top.summary === null && top.children.length === 0) {
-        const summaryOnly = value.match(SUMMARY_ONLY_RE)
-        if (summaryOnly) {
-          top.summary = summaryOnly[1] ?? ''
-          continue
+          cursor = index + rawTag.length
         }
-      }
 
-      if (CLOSE_RE.test(value) && stack.length > 0) {
-        const frame = stack.pop()
-        if (frame) {
-          append(buildDetails(frame.open, frame.summary, frame.children) as unknown as RootContent)
-        }
+        const after = child.value.slice(cursor)
+        if (after.trim()) appendFragment(after)
         continue
       }
     }
 
     if ('children' in child && Array.isArray(child.children)) {
-      transformParent(child as Parent)
+      transformParent(child as Parent, prepare)
     }
     append(child)
   }
 
-  // Unclosed <details> (e.g., while a message is still streaming): leave original nodes readable.
+  // Unclosed <details> (e.g., while a message is still streaming): keep summary and body readable.
   while (stack.length > 0) {
     const frame = stack.shift()
     if (!frame) break
-    output.push(frame.openNode, ...frame.children)
+    if (frame.summary !== null) {
+      const phrasing = parseSummaryPhrasing(frame.summary, prepare)
+      if (phrasing.length > 0) {
+        output.push({ type: 'paragraph', children: phrasing })
+      }
+    }
+    output.push(...frame.children)
   }
 
   parent.children = output
 }
 
 // Whitelists standard <details> / <summary> blocks while keeping all other raw HTML skipped.
-export const remarkDetails: Plugin<[], Root> = () => tree => {
-  transformParent(tree)
-}
+export const remarkDetails: Plugin<[PrepareMarkdown?], Root> =
+  (prepare = source => source) =>
+  tree => {
+    transformParent(tree, prepare)
+  }

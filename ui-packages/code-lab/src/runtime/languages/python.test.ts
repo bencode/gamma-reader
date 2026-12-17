@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { needsMatplotlibFont, normalizePythonResult, pythonResultToOutputs } from './python'
+import { normalizePythonResult, pythonResultToOutputs } from './python'
 
 describe('python runtime result helpers', () => {
   it('preserves multiple matplotlib figures in order', () => {
@@ -20,9 +20,14 @@ describe('python runtime result helpers', () => {
     ])
   })
 
-  it('detects when Python code imports plotting packages that need the CJK font', () => {
-    expect(needsMatplotlibFont('import matplotlib.pyplot as plt')).toBe(true)
-    expect(needsMatplotlibFont('from mpl_toolkits.mplot3d import Axes3D')).toBe(true)
-    expect(needsMatplotlibFont('import numpy as np\nnp.eye(3)')).toBe(false)
+  it('ignores malformed image entries and keeps stdout/stderr/error fields normalized', () => {
+    const result = normalizePythonResult({
+      imagesPngBase64: ['valid', 123, null],
+      error: 'boom',
+    })
+
+    expect(result.imagesPngBase64).toEqual(['valid'])
+    expect(result.stdout).toBe('')
+    expect(result.error).toBe('boom')
   })
 })
