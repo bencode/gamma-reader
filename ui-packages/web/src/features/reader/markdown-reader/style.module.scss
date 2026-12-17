@@ -7,14 +7,25 @@
   flex-direction: column;
 }
 
-.toolbar {
+.reader .toolbar {
   position: relative;
+  display: flex;
   flex: 0 0 auto;
-  padding-right: 40px;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 7px;
 }
 
-.toolbarWithOutline {
+.reader .toolbarWithOutline {
   padding-left: 40px;
+}
+
+.toolbarEnd {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .outlineToggle {
@@ -25,9 +36,7 @@
 }
 
 .appearanceToggle {
-  position: absolute;
-  top: 5px;
-  right: 7px;
+  flex-shrink: 0;
 }
 
 .activeControl {

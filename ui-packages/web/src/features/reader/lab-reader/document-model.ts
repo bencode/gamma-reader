@@ -25,6 +25,7 @@ export type LabBlock = {
   id: string | null
   language: CodeLabLanguage | null
   source: string
+  collapsed: boolean
   error: string | null
   fence: Fence | null
 }
@@ -71,6 +72,7 @@ const readFence = (source: string, node: Code): Fence | null => {
 const readBlock = (source: string, node: Code, topLevel: boolean): LabBlock | null => {
   const tokens = node.meta?.split(/\s+/).filter(Boolean) ?? []
   if (!tokens.includes('run')) return null
+  const collapsed = tokens.includes('collapsed') || tokens.includes('hide')
   const ids = tokens.filter(token => token === 'id' || token.startsWith('id='))
   const id = ids[0]?.slice(3) ?? null
   const language = languages.has(node.lang ?? '') ? (node.lang as CodeLabLanguage) : null
@@ -89,6 +91,7 @@ const readBlock = (source: string, node: Code, topLevel: boolean): LabBlock | nu
     id,
     language,
     source: node.value.replace(/\r\n?/g, '\n'),
+    collapsed,
     error,
     fence,
   }
@@ -116,7 +119,14 @@ export const parseLabDocument = (source: string): LabDocument => {
   )
   const cells = blocks.flatMap(block =>
     !block.error && block.id && block.language
-      ? [{ id: block.id, language: block.language, source: block.source }]
+      ? [
+          {
+            id: block.id,
+            language: block.language,
+            source: block.source,
+            ...(block.collapsed ? { collapsed: true } : {}),
+          },
+        ]
       : [],
   )
   return { source, blocks, cells }

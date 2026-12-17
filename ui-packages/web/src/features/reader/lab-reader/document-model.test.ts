@@ -94,4 +94,21 @@ describe('Lab Markdown source', () => {
     expect(next.replaceAll('\r\n', '')).not.toContain('\n')
     expect(appendLabCell('', 'scheme').source).toMatch(/^```scheme run id=[\w-]{8}\n```\n$/)
   })
+
+  it('parses collapsed and hide flags and preserves them across id assignment and edits', () => {
+    const source = [
+      fence('run collapsed', 'plot(1)'),
+      fence('run id=hidden hide', 'plot(2)'),
+      fence('run id=visible', 'print(3)'),
+    ].join('\n\n')
+    const normalized = ensureLabCellIds(source)
+    const model = parseLabDocument(normalized)
+
+    expect(model.cells.map(cell => Boolean(cell.collapsed))).toEqual([true, true, false])
+    const generatedId = model.cells[0]?.id
+    if (!generatedId) throw new Error('Expected generated id')
+    const edited = replaceLabCell(normalized, generatedId, 'plot(10)')
+    expect(edited).toContain(`\`\`\`python run collapsed id=${generatedId}\nplot(10)\n\`\`\``)
+    expect(parseLabDocument(edited).cells[0]?.collapsed).toBe(true)
+  })
 })

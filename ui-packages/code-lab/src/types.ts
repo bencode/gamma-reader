@@ -6,6 +6,7 @@ export type CodeLabCell = Readonly<{
   id: string
   language: CodeLabLanguage
   source: string
+  collapsed?: boolean
 }>
 
 export type CodeLabOutput =

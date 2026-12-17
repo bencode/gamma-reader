@@ -3,7 +3,6 @@ import * as Popover from '@radix-ui/react-popover'
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { useLabDocument } from './document-scope'
-import styles from './style.module.scss'
 
 const languages: readonly { language: CodeLabLanguage; label: string }[] = [
   { language: 'scheme', label: 'Scheme' },
@@ -19,12 +18,7 @@ export const AddCell = () => {
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <button
-          type="button"
-          className={`icon-button ${styles.addCell}`}
-          aria-label="Add a cell"
-          title="Add cell"
-        >
+        <button type="button" className="icon-button" aria-label="Add a cell" title="Add cell">
           <Plus size={16} />
         </button>
       </Popover.Trigger>

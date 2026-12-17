@@ -32,6 +32,19 @@ class FakeWorker {
       }),
     )
   }
+  fail(error: string) {
+    const request = this.requests.at(-1)
+    if (!request) throw new Error('The worker has no pending request.')
+    this.onmessage?.(
+      new MessageEvent('message', {
+        data: {
+          type: 'result',
+          requestId: request.requestId,
+          result: { outputs: [], error },
+        },
+      }),
+    )
+  }
 }
 
 const python: CodeLabCell = { id: 'python', language: 'python', source: '21 * 2' }
@@ -133,5 +146,125 @@ describe('Code Lab execution', () => {
     )
     first.dispose()
     second.dispose()
+  })
+
+  it('runs all cells sequentially and tracks progress until completion', async () => {
+    const runtime = createCodeLabRuntime()
+    const cells: CodeLabCell[] = [
+      { id: 'c1', language: 'python', source: 'x = 1' },
+      { id: 'c2', language: 'python', source: 'x + 1' },
+      { id: 'c3', language: 'scheme', source: '(+ 1 2)' },
+    ]
+    const batch = runtime.runAll(cells)
+    expect(runtime.getRunAllState()).toEqual({ total: 3, completed: 0, currentCellId: 'c1' })
+    expect(await runtime.runAll(cells)).toBe(false)
+
+    workerAt(0).complete('1')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(runtime.getRunAllState()).toEqual({ total: 3, completed: 1, currentCellId: 'c2' })
+
+    workerAt(0).complete('2')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(runtime.getRunAllState()).toEqual({ total: 3, completed: 2, currentCellId: 'c3' })
+
+    workerAt(1).complete('3')
+    expect(await batch).toBe(true)
+    expect(runtime.getRunAllState()).toBeNull()
+    expect(runtime.getSnapshot().get('c3')?.phase).toBe('succeeded')
+    runtime.dispose()
+  })
+
+  it('stops runAll immediately when a cell fails or stopAll is called', async () => {
+    const runtime = createCodeLabRuntime()
+    const cells: CodeLabCell[] = [
+      { id: 'c1', language: 'python', source: '1 / 0' },
+      { id: 'c2', language: 'python', source: '2 + 2' },
+    ]
+    const failing = runtime.runAll(cells)
+    workerAt(0).fail('ZeroDivisionError')
+    expect(await failing).toBe(true)
+    expect(runtime.getRunAllState()).toBeNull()
+    expect(runtime.getSnapshot().get('c1')?.phase).toBe('failed')
+    expect(runtime.getSnapshot().has('c2')).toBe(false)
+
+    const stopping = runtime.runAll(cells)
+    expect(runtime.getRunAllState()?.currentCellId).toBe('c1')
+    runtime.stopAll()
+    expect(await stopping).toBe(true)
+    expect(runtime.getRunAllState()).toBeNull()
+    expect(runtime.getSnapshot().get('c1')?.phase).toBe('stopped')
+    expect(runtime.getSnapshot().has('c2')).toBe(false)
+    runtime.dispose()
+  })
+
+  it('uses latest synchronized cell definitions, blocks concurrent runCell, and cancels cleanly on removal or dispose', async () => {
+    const runtime = createCodeLabRuntime()
+    const cells: CodeLabCell[] = [
+      { id: 'c1', language: 'python', source: 'x = 1' },
+      { id: 'c2', language: 'python', source: 'x + 1' },
+      { id: 'c3', language: 'scheme', source: '(+ 1 2)' },
+    ]
+    runtime.synchronizeMembership(cells)
+    const batch = runtime.runAll(cells)
+
+    // Concurrent runCell in another language is blocked while runAll is active.
+    expect(await runtime.runCell(cells[2] as CodeLabCell)).toBe(false)
+
+    // Edit c2 and delete c3 while c1 is still running.
+    runtime.synchronizeMembership([
+      cells[0] as CodeLabCell,
+      { id: 'c2', language: 'python', source: 'x + 99' },
+    ])
+    workerAt(0).complete('1')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(workerAt(0).requests.at(-1)?.source).toBe('x + 99')
+    workerAt(0).complete('100')
+    expect(await batch).toBe(true)
+    expect(runtime.getSnapshot().get('c2')?.source).toBe('x + 99')
+    expect(runtime.getSnapshot().has('c3')).toBe(false)
+
+    // Removing the currently running cell during runAll cancels the batch immediately.
+    const second = runtime.runAll([
+      { id: 'c1', language: 'python', source: 'x = 1' },
+      { id: 'c2', language: 'python', source: 'x + 99' },
+    ])
+    runtime.synchronizeMembership([{ id: 'c2', language: 'python', source: 'x + 99' }])
+    expect(runtime.getRunAllState()).toBeNull()
+    expect(await second).toBe(true)
+    expect(runtime.getSnapshot().has('c1')).toBe(false)
+
+    // Disposing mid-runAll clears batch state and remains reusable with new cells afterwards.
+    const third = runtime.runAll([{ id: 'c2', language: 'python', source: 'x + 99' }])
+    runtime.dispose()
+    expect(runtime.getRunAllState()).toBeNull()
+    expect(await third).toBe(true)
+    const afterReconnect = runtime.runAll([{ id: 'c-new', language: 'python', source: '7' }])
+    expect(runtime.getRunAllState()).toEqual({ total: 1, completed: 0, currentCellId: 'c-new' })
+    workerAt(2).complete('7')
+    expect(await afterReconnect).toBe(true)
+    expect(runtime.getSnapshot().get('c-new')?.phase).toBe('succeeded')
+
+    // Deleting a middle queued cell adjusts total accurately, and cell-level stopCell cancels runAll.
+    const fourth = runtime.runAll([
+      { id: 'd1', language: 'python', source: '1' },
+      { id: 'd2', language: 'python', source: '2' },
+      { id: 'd3', language: 'python', source: '3' },
+    ])
+    runtime.synchronizeMembership([
+      { id: 'd1', language: 'python', source: '1' },
+      { id: 'd3', language: 'python', source: '3' },
+    ])
+    workerAt(2).complete('1')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(runtime.getRunAllState()).toEqual({ total: 2, completed: 1, currentCellId: 'd3' })
+    runtime.stopCell('d3')
+    expect(runtime.getRunAllState()).toBeNull()
+    expect(await fourth).toBe(true)
+    expect(runtime.getSnapshot().get('d3')?.phase).toBe('stopped')
+    runtime.dispose()
   })
 })

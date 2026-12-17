@@ -217,8 +217,10 @@ export const MarkdownReader = ({
             <PanelLeft size={16} />
           </button>
         )}
-        {appearance?.controls}
-        {controls}
+        <div className={styles.toolbarEnd}>
+          {appearance?.controls}
+          {controls}
+        </div>
       </div>
       <div className={styles.stage}>
         {outlineVisible && (

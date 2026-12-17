@@ -102,7 +102,10 @@ export const LabDocumentScope = ({ fileId, children }: DocumentScopeProps) => {
     const frame = requestAnimationFrame(() => {
       const cell = document.querySelector<HTMLElement>(`[data-lab-cell="${pending}"]`)
       cell?.scrollIntoView({ block: 'center' })
-      cell?.querySelector<HTMLElement>('.cm-content')?.focus()
+      const focusTarget =
+        cell?.querySelector<HTMLElement>('.cm-content') ??
+        cell?.querySelector<HTMLElement>('button[aria-expanded]')
+      focusTarget?.focus()
       setPending(null)
     })
     return () => cancelAnimationFrame(frame)
