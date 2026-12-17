@@ -21,14 +21,16 @@ export type RunAllState = Readonly<{
 }> | null
 
 type RunningTask = { cellId: string }
-type ActiveBatch = { cancelled: boolean }
+type ActiveBatch = {
+  cancelled: boolean
+  remaining: CodeLabCell[]
+}
 type Snapshot = ReadonlyMap<string, CellExecution>
 
 export const createCodeLabRuntime = () => {
   let snapshot: Snapshot = new Map()
   let runAllState: RunAllState = null
   let activeBatch: ActiveBatch | null = null
-  let latestCells: Map<string, CodeLabCell> | null = null
   const listeners = new Set<() => void>()
   const clients = new Map<CodeLabLanguage, LanguageRuntimeClient>()
   const running = new Map<CodeLabLanguage, RunningTask>()
@@ -60,7 +62,10 @@ export const createCodeLabRuntime = () => {
     clients.get(language)?.stop()
   }
 
-  const executeCell = async ({ id, language, source }: CodeLabCell): Promise<boolean> => {
+  const executeCell = async (
+    { id, language, source }: CodeLabCell,
+    onBeforeSettle?: (phase: 'succeeded' | 'failed') => void,
+  ): Promise<boolean> => {
     if (running.has(language)) return false
     const task: RunningTask = { cellId: id }
     running.set(language, task)
@@ -86,9 +91,11 @@ export const createCodeLabRuntime = () => {
       })
       if (running.get(language) !== task) return true
       running.delete(language)
+      const nextPhase = result.error ? 'failed' : 'succeeded'
+      onBeforeSettle?.(nextPhase)
       update(id, execution => ({
         ...execution,
-        phase: result.error ? 'failed' : 'succeeded',
+        phase: nextPhase,
         progress: null,
         result,
       }))
@@ -97,6 +104,7 @@ export const createCodeLabRuntime = () => {
       console.error(`Unable to run ${language} cell`, error)
       if (running.get(language) !== task) return true
       running.delete(language)
+      onBeforeSettle?.('failed')
       update(id, execution => ({
         ...execution,
         phase: 'failed',
@@ -126,9 +134,16 @@ export const createCodeLabRuntime = () => {
     },
 
     synchronizeMembership: (cells: readonly CodeLabCell[]) => {
-      latestCells = new Map(cells.map(cell => [cell.id, cell]))
+      const byId = new Map(cells.map(cell => [cell.id, cell]))
+      if (activeBatch) {
+        // Keep queued cells fresh with latest source/language and drop cells deleted mid-batch.
+        activeBatch.remaining = activeBatch.remaining.flatMap(cell => {
+          const latest = byId.get(cell.id)
+          return latest ? [latest] : []
+        })
+      }
       const removed = [...snapshot].filter(
-        ([id, execution]) => latestCells?.get(id)?.language !== execution.language,
+        ([id, execution]) => byId.get(id)?.language !== execution.language,
       )
       if (!removed.length) return
       const next = new Map(snapshot)
@@ -146,23 +161,28 @@ export const createCodeLabRuntime = () => {
       return executeCell(cell)
     },
 
-    // Runs cells in document order, reading each cell's latest synchronized definition and stopping
-    // immediately if any cell fails, is stopped, or is removed while running.
+    // Runs cells in document order, picking up edits to queued cells and stopping immediately
+    // if any cell fails, is stopped, or is removed while running.
     runAll: async (cells: readonly CodeLabCell[]): Promise<boolean> => {
       if (cells.length === 0 || running.size > 0 || activeBatch !== null) return false
-      const batch: ActiveBatch = { cancelled: false }
+      const batch: ActiveBatch = { cancelled: false, remaining: [...cells] }
       activeBatch = batch
+      let completed = 0
 
       try {
-        for (let index = 0; index < cells.length; index++) {
-          const initialCell = cells[index]
-          if (!initialCell || batch.cancelled) break
-          const currentCell = latestCells ? latestCells.get(initialCell.id) : initialCell
-          if (!currentCell) continue
-          runAllState = { total: cells.length, completed: index, currentCellId: currentCell.id }
-          const started = await executeCell(currentCell)
+        while (!batch.cancelled && batch.remaining.length > 0) {
+          const currentCell = batch.remaining.shift()
+          if (!currentCell) break
+          const total = completed + 1 + batch.remaining.length
+          runAllState = { total, completed, currentCellId: currentCell.id }
+          const started = await executeCell(currentCell, phase => {
+            if (activeBatch === batch && (phase !== 'succeeded' || batch.remaining.length === 0)) {
+              cancelBatch()
+            }
+          })
           if (batch.cancelled || !started) break
           if (snapshot.get(currentCell.id)?.phase !== 'succeeded') break
+          completed += 1
         }
       } finally {
         if (activeBatch === batch) {

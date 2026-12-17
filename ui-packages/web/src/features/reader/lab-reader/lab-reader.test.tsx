@@ -383,6 +383,9 @@ describe('Lab document integration', () => {
     expect(
       await screen.findByRole('button', { name: 'Stop running all cells (2 of 3)' }),
     ).toBeVisible()
+    expect(within(cells[0] as HTMLElement).getByText('Completed')).toBeVisible()
+    expect(within(cells[0] as HTMLElement).queryByText('Waiting for Run all')).toBeNull()
+    expect(within(cells[2] as HTMLElement).getByText('Waiting for Run all')).toBeVisible()
 
     await act(async () => workerAt(0).complete('ok 2'))
     expect(

@@ -36,14 +36,16 @@ export const CodeCell = ({ cellId }: CodeCellProps) => {
     runtime.getRunAllState,
   )
   // A cell is numbered by its place among the cells, as the reader and the assistant call it.
-  const number = cells.findIndex(cell => cell.id === cellId) + 1
-  const cell = cells[number - 1]
+  const index = cells.findIndex(item => item.id === cellId)
+  const number = index + 1
+  const cell = cells[index]
   const defaultCollapsed = Boolean(cell?.collapsed)
   const [collapseSync, setCollapseSync] = useState({
     cellId,
     defaultCollapsed,
     collapsed: defaultCollapsed,
   })
+  if (!cell) return null
   const collapsed =
     collapseSync.cellId === cellId && collapseSync.defaultCollapsed === defaultCollapsed
       ? collapseSync.collapsed
@@ -51,7 +53,6 @@ export const CodeCell = ({ cellId }: CodeCellProps) => {
   if (collapseSync.cellId !== cellId || collapseSync.defaultCollapsed !== defaultCollapsed) {
     setCollapseSync({ cellId, defaultCollapsed, collapsed: defaultCollapsed })
   }
-  if (!cell) return null
 
   const currentExecution = executions.get(cellId)
   const execution = currentExecution?.language === cell.language ? currentExecution : undefined
@@ -61,6 +62,10 @@ export const CodeCell = ({ cellId }: CodeCellProps) => {
       other.language === cell.language && (other.phase === 'loading' || other.phase === 'running'),
   )
   const batchBusy = runAllState !== null
+  const currentBatchIndex = runAllState
+    ? cells.findIndex(item => item.id === runAllState.currentCellId)
+    : -1
+  const queuedInBatch = batchBusy && currentBatchIndex >= 0 && index > currentBatchIndex
   const busy = languageBusy || batchBusy
   const run = () => {
     if (!busy) void runtime.runCell(cell)
@@ -74,9 +79,9 @@ export const CodeCell = ({ cellId }: CodeCellProps) => {
   const toggleAction = collapsed ? 'Show code' : 'Hide code'
   const statusText = executing
     ? phaseLabels[execution.phase]
-    : batchBusy
+    : queuedInBatch
       ? 'Waiting for Run all'
-      : languageBusy
+      : languageBusy && !batchBusy
         ? `Waiting for ${label}`
         : phaseLabels[execution?.phase ?? 'idle']
 

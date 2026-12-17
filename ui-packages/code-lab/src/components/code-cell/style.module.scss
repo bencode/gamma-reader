@@ -70,12 +70,14 @@
 .toggleHint {
   color: #8a8580;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .number {
   color: #8a8580;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 // The cell the reader is in, which the assistant takes as "current".
@@ -87,14 +89,19 @@
   font-size: 12px;
   font-weight: 650;
   letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .status {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 5px;
+  overflow: hidden;
   color: #65615e;
   font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .progressDot {
@@ -106,6 +113,7 @@
 }
 
 .actions {
+  flex-shrink: 0;
   gap: 2px;
 
   button {

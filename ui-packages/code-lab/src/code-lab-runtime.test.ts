@@ -236,14 +236,35 @@ describe('Code Lab execution', () => {
     expect(await second).toBe(true)
     expect(runtime.getSnapshot().has('c1')).toBe(false)
 
-    // Disposing mid-runAll clears batch state and remains reusable afterwards.
+    // Disposing mid-runAll clears batch state and remains reusable with new cells afterwards.
     const third = runtime.runAll([{ id: 'c2', language: 'python', source: 'x + 99' }])
     runtime.dispose()
     expect(runtime.getRunAllState()).toBeNull()
     expect(await third).toBe(true)
-    const afterReconnect = runtime.runCell({ id: 'c2', language: 'python', source: '7' })
+    const afterReconnect = runtime.runAll([{ id: 'c-new', language: 'python', source: '7' }])
+    expect(runtime.getRunAllState()).toEqual({ total: 1, completed: 0, currentCellId: 'c-new' })
     workerAt(2).complete('7')
     expect(await afterReconnect).toBe(true)
+    expect(runtime.getSnapshot().get('c-new')?.phase).toBe('succeeded')
+
+    // Deleting a middle queued cell adjusts total accurately, and cell-level stopCell cancels runAll.
+    const fourth = runtime.runAll([
+      { id: 'd1', language: 'python', source: '1' },
+      { id: 'd2', language: 'python', source: '2' },
+      { id: 'd3', language: 'python', source: '3' },
+    ])
+    runtime.synchronizeMembership([
+      { id: 'd1', language: 'python', source: '1' },
+      { id: 'd3', language: 'python', source: '3' },
+    ])
+    workerAt(2).complete('1')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(runtime.getRunAllState()).toEqual({ total: 2, completed: 1, currentCellId: 'd3' })
+    runtime.stopCell('d3')
+    expect(runtime.getRunAllState()).toBeNull()
+    expect(await fourth).toBe(true)
+    expect(runtime.getSnapshot().get('d3')?.phase).toBe('stopped')
     runtime.dispose()
   })
 })
