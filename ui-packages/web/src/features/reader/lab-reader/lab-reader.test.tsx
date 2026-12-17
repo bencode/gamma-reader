@@ -351,4 +351,47 @@ describe('Lab document integration', () => {
     expect(screen.queryByRole('button', { name: 'Run' })).toBeNull()
     expect(FakeWorker.instances).toHaveLength(0)
   })
+
+  it('collapses cells marked collapsed/hide and runs all cells in order from the toolbar', async () => {
+    const file = await writeStoredTextFile(
+      'Course.lab.md',
+      [
+        '# Lesson',
+        '```python run id=setup collapsed\nx = 10\n```',
+        '```python run id=plot hide\nprint(x * 2)\n```',
+        '```python run id=show\nprint(x + 1)\n```',
+      ].join('\n\n'),
+    )
+    render(
+      <MemoryRouter initialEntries={[`/files/${file.id}`]}>
+        <Harness files={[file]} onReady={() => {}} />
+      </MemoryRouter>,
+    )
+
+    const cells = await screen.findAllByRole('region', { name: /^Python code cell \d+$/ })
+    expect(cells).toHaveLength(3)
+    expect(cells[0]).toHaveAttribute('data-collapsed', 'true')
+    expect(cells[1]).toHaveAttribute('data-collapsed', 'true')
+    expect(cells[2]).not.toHaveAttribute('data-collapsed')
+
+    const runAll = screen.getByRole('button', { name: 'Run all cells' })
+    fireEvent.click(runAll)
+    expect(screen.getByRole('button', { name: 'Stop running all cells (1 of 3)' })).toBeVisible()
+    expect(workerAt(0).requests).toHaveLength(1)
+
+    await act(async () => workerAt(0).complete('ok 1'))
+    expect(
+      await screen.findByRole('button', { name: 'Stop running all cells (2 of 3)' }),
+    ).toBeVisible()
+
+    await act(async () => workerAt(0).complete('ok 2'))
+    expect(
+      await screen.findByRole('button', { name: 'Stop running all cells (3 of 3)' }),
+    ).toBeVisible()
+
+    await act(async () => workerAt(0).complete('ok 3'))
+    expect(await screen.findByRole('button', { name: 'Run all cells' })).toBeVisible()
+    expect(within(cells[1] as HTMLElement).getByText('ok 2')).toBeVisible()
+    expect(cells[1]).toHaveAttribute('data-collapsed', 'true')
+  })
 })

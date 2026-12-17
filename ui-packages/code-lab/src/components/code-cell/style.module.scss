@@ -6,6 +6,17 @@
   color: #292827;
 }
 
+.cell[data-collapsed] {
+  border-color: color-mix(in oklch, currentColor 11%, transparent);
+  background: #fafaf9;
+
+  .header {
+    min-height: 32px;
+    border-bottom: 0;
+    background: transparent;
+  }
+}
+
 .header {
   display: flex;
   min-height: 36px;
@@ -26,6 +37,39 @@
 .identity {
   min-width: 0;
   gap: 9px;
+}
+
+.toggle {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+
+  &:hover {
+    background: rgb(41 40 39 / 6%);
+  }
+
+  &:focus-visible {
+    outline: 2px solid #96346b;
+    outline-offset: 1px;
+  }
+
+  svg {
+    color: #8a8580;
+    flex-shrink: 0;
+  }
+}
+
+.toggleHint {
+  color: #8a8580;
+  font-size: 11px;
 }
 
 .number {
@@ -223,6 +267,10 @@
 @media (max-width: 560px) {
   .header {
     padding-left: 9px;
+  }
+
+  .toggle {
+    min-height: 44px;
   }
 
   .actions button {

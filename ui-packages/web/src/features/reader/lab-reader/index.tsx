@@ -5,6 +5,8 @@ import { AddCell } from './add-cell'
 import { LabCodeBlock } from './code-block'
 import { useLabDocument } from './document-scope'
 import { remarkLabCells } from './remark-lab-cells'
+import { RunAll } from './run-all'
+import styles from './style.module.scss'
 
 const markdownOptions: MarkdownExtensions = {
   components: { pre: LabCodeBlock },
@@ -18,7 +20,12 @@ export const LabReader = (props: TextReaderProps) => {
       {...props}
       content={model.source}
       markdownOptions={markdownOptions}
-      controls={<AddCell />}
+      controls={
+        <div className={styles.controls}>
+          <RunAll />
+          <AddCell />
+        </div>
+      }
     />
   )
 }

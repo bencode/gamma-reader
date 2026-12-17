@@ -14,20 +14,42 @@ export type CellExecution = Readonly<{
   result: CodeLabExecutionResult | null
 }>
 
+export type RunAllState = Readonly<{
+  total: number
+  completed: number
+  currentCellId: string
+}> | null
+
 type RunningTask = { cellId: string }
+type ActiveBatch = { cancelled: boolean }
 type Snapshot = ReadonlyMap<string, CellExecution>
 
 export const createCodeLabRuntime = () => {
   let snapshot: Snapshot = new Map()
+  let runAllState: RunAllState = null
+  let activeBatch: ActiveBatch | null = null
+  let latestCells: Map<string, CodeLabCell> | null = null
   const listeners = new Set<() => void>()
   const clients = new Map<CodeLabLanguage, LanguageRuntimeClient>()
   const running = new Map<CodeLabLanguage, RunningTask>()
 
-  const publish = (next: Snapshot) => {
-    snapshot = next
+  const notify = () => {
     listeners.forEach(listener => {
       listener()
     })
+  }
+  const publish = (next: Snapshot) => {
+    snapshot = next
+    notify()
+  }
+  const cancelBatch = (): boolean => {
+    const hadBatch = activeBatch !== null || runAllState !== null
+    if (activeBatch) {
+      activeBatch.cancelled = true
+      activeBatch = null
+    }
+    runAllState = null
+    return hadBatch
   }
   const update = (id: string, change: (execution: CellExecution) => CellExecution) => {
     const execution = snapshot.get(id)
@@ -38,8 +60,64 @@ export const createCodeLabRuntime = () => {
     clients.get(language)?.stop()
   }
 
+  const executeCell = async ({ id, language, source }: CodeLabCell): Promise<boolean> => {
+    if (running.has(language)) return false
+    const task: RunningTask = { cellId: id }
+    running.set(language, task)
+    publish(
+      new Map(snapshot).set(id, {
+        language,
+        source,
+        phase: 'loading',
+        progress: `Starting ${language}…`,
+        result: null,
+      }),
+    )
+
+    try {
+      let client = clients.get(language)
+      if (!client) {
+        client = new LanguageRuntimeClient(language)
+        clients.set(language, client)
+      }
+      const result = await client.run(source, (progress, phase) => {
+        if (running.get(language) !== task) return
+        update(id, execution => ({ ...execution, phase, progress }))
+      })
+      if (running.get(language) !== task) return true
+      running.delete(language)
+      update(id, execution => ({
+        ...execution,
+        phase: result.error ? 'failed' : 'succeeded',
+        progress: null,
+        result,
+      }))
+    } catch (error) {
+      if (error instanceof RuntimeStoppedError) return true
+      console.error(`Unable to run ${language} cell`, error)
+      if (running.get(language) !== task) return true
+      running.delete(language)
+      update(id, execution => ({
+        ...execution,
+        phase: 'failed',
+        progress: null,
+        result: { outputs: [], error: error instanceof Error ? error.message : String(error) },
+      }))
+    }
+    return true
+  }
+
+  const stopCell = (id: string) => {
+    const execution = snapshot.get(id)
+    if (!execution || running.get(execution.language)?.cellId !== id) return
+    if (activeBatch && runAllState?.currentCellId === id) cancelBatch()
+    stopLanguage(execution.language)
+    update(id, current => ({ ...current, phase: 'stopped', progress: null }))
+  }
+
   return {
     getSnapshot: () => snapshot,
+    getRunAllState: () => runAllState,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
       return () => {
@@ -48,75 +126,69 @@ export const createCodeLabRuntime = () => {
     },
 
     synchronizeMembership: (cells: readonly CodeLabCell[]) => {
-      const languages = new Map(cells.map(cell => [cell.id, cell.language]))
+      latestCells = new Map(cells.map(cell => [cell.id, cell]))
       const removed = [...snapshot].filter(
-        ([id, execution]) => languages.get(id) !== execution.language,
+        ([id, execution]) => latestCells?.get(id)?.language !== execution.language,
       )
       if (!removed.length) return
       const next = new Map(snapshot)
       removed.forEach(([id, execution]) => {
+        if (activeBatch && runAllState?.currentCellId === id) cancelBatch()
         if (running.get(execution.language)?.cellId === id) stopLanguage(execution.language)
         next.delete(id)
       })
       publish(next)
     },
 
-    // Resolves false when the cell could not start because its language is busy.
-    runCell: async ({ id, language, source }: CodeLabCell): Promise<boolean> => {
-      if (running.has(language)) return false
-      const task: RunningTask = { cellId: id }
-      running.set(language, task)
-      publish(
-        new Map(snapshot).set(id, {
-          language,
-          source,
-          phase: 'loading',
-          progress: `Starting ${language}…`,
-          result: null,
-        }),
-      )
+    // Resolves false when a batch is active or the cell's language is busy.
+    runCell: async (cell: CodeLabCell): Promise<boolean> => {
+      if (activeBatch !== null) return false
+      return executeCell(cell)
+    },
+
+    // Runs cells in document order, reading each cell's latest synchronized definition and stopping
+    // immediately if any cell fails, is stopped, or is removed while running.
+    runAll: async (cells: readonly CodeLabCell[]): Promise<boolean> => {
+      if (cells.length === 0 || running.size > 0 || activeBatch !== null) return false
+      const batch: ActiveBatch = { cancelled: false }
+      activeBatch = batch
 
       try {
-        let client = clients.get(language)
-        if (!client) {
-          client = new LanguageRuntimeClient(language)
-          clients.set(language, client)
+        for (let index = 0; index < cells.length; index++) {
+          const initialCell = cells[index]
+          if (!initialCell || batch.cancelled) break
+          const currentCell = latestCells ? latestCells.get(initialCell.id) : initialCell
+          if (!currentCell) continue
+          runAllState = { total: cells.length, completed: index, currentCellId: currentCell.id }
+          const started = await executeCell(currentCell)
+          if (batch.cancelled || !started) break
+          if (snapshot.get(currentCell.id)?.phase !== 'succeeded') break
         }
-        const result = await client.run(source, (progress, phase) => {
-          if (running.get(language) !== task) return
-          update(id, execution => ({ ...execution, phase, progress }))
-        })
-        if (running.get(language) !== task) return true
-        running.delete(language)
-        update(id, execution => ({
-          ...execution,
-          phase: result.error ? 'failed' : 'succeeded',
-          progress: null,
-          result,
-        }))
-      } catch (error) {
-        if (error instanceof RuntimeStoppedError) return true
-        console.error(`Unable to run ${language} cell`, error)
-        if (running.get(language) !== task) return true
-        running.delete(language)
-        update(id, execution => ({
-          ...execution,
-          phase: 'failed',
-          progress: null,
-          result: { outputs: [], error: error instanceof Error ? error.message : String(error) },
-        }))
+      } finally {
+        if (activeBatch === batch) {
+          cancelBatch()
+          notify()
+        }
       }
       return true
     },
 
-    stopCell: (id: string) => {
-      const execution = snapshot.get(id)
-      if (!execution || running.get(execution.language)?.cellId !== id) return
-      stopLanguage(execution.language)
-      update(id, current => ({ ...current, phase: 'stopped', progress: null }))
+    stopCell,
+
+    stopAll: () => {
+      const hadBatch = cancelBatch()
+      const runningIds = [...running.values()].map(task => task.cellId)
+      if (runningIds.length > 0) {
+        runningIds.forEach(id => {
+          stopCell(id)
+        })
+      } else if (hadBatch) {
+        notify()
+      }
     },
 
     dispose: () => {
+      const hadBatch = cancelBatch()
       const stopped = new Map(snapshot)
       running.forEach(({ cellId }) => {
         const execution = stopped.get(cellId)
@@ -127,7 +199,9 @@ export const createCodeLabRuntime = () => {
         client.dispose()
       })
       clients.clear()
-      if ([...stopped].some(([id, execution]) => snapshot.get(id) !== execution)) publish(stopped)
+      const snapshotChanged = [...stopped].some(([id, execution]) => snapshot.get(id) !== execution)
+      if (snapshotChanged) publish(stopped)
+      else if (hadBatch) notify()
     },
   }
 }
