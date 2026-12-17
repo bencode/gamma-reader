@@ -38,7 +38,7 @@ const activeHeadingFrom = (elements: readonly HTMLElement[], scroll: HTMLElement
 // embed is this note's own, so it can be named; only what it shows belongs to another note.
 const ownElements = (article: HTMLElement, selector: string) =>
   [...article.querySelectorAll<HTMLElement>(selector)].filter(
-    element => !element.parentElement?.closest('[data-embed]'),
+    element => !element.parentElement?.closest('[data-embed], details'),
   )
 
 // The rendered element a reveal names: a block by its name, a heading by its key.

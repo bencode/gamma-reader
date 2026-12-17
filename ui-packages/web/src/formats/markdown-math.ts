@@ -3,6 +3,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { type PluggableList, type Plugin, unified } from 'unified'
+import { remarkDetails } from './markdown-details'
 
 const sourceParser = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
 const codeRanges = (node: Root | RootContent): [number, number][] => {
@@ -67,20 +68,22 @@ const markSources: Plugin<[], Root> = () => (tree, file) => {
       }
     }
     if (node.type === 'code' && node.lang?.toLowerCase() === 'mermaid') {
-      const source = String(file.value).slice(
-        node.position?.start.offset,
-        node.position?.end.offset,
-      )
-      const lines = source.trimEnd().split('\n')
-      const opening = lines[0]?.match(/^\s*(`{3,}|~{3,})/)?.[1]
-      const closing = lines.at(-1)?.trim()
-      const closed = Boolean(
-        opening &&
-          lines.length > 1 &&
-          closing &&
-          closing.length >= opening.length &&
-          [...closing].every(char => char === opening[0]),
-      )
+      const start = node.position?.start.offset
+      const end = node.position?.end.offset
+      let closed = true
+      if (start !== undefined && end !== undefined) {
+        const source = String(file.value).slice(start, end)
+        const lines = source.trimEnd().split('\n')
+        const opening = lines[0]?.match(/^\s*(`{3,}|~{3,})/)?.[1]
+        const closing = lines.at(-1)?.trim()
+        closed = Boolean(
+          opening &&
+            lines.length > 1 &&
+            closing &&
+            closing.length >= opening.length &&
+            [...closing].every(char => char === opening[0]),
+        )
+      }
       node.data = {
         ...node.data,
         hProperties: { className: ['language-mermaid'], dataDiagramClosed: String(closed) },
@@ -91,4 +94,9 @@ const markSources: Plugin<[], Root> = () => (tree, file) => {
   visit(tree)
 }
 
-export const markdownPlugins: PluggableList = [remarkGfm, remarkMath, markSources]
+export const markdownPlugins: PluggableList = [
+  remarkGfm,
+  remarkMath,
+  [remarkDetails, normalizeMath],
+  markSources,
+]

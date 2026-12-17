@@ -21,6 +21,8 @@ const textBlockTags = new Set([
   'ol',
   'table',
   'section',
+  'details',
+  'summary',
 ])
 export const auxiliaryTextSelector =
   'button, [data-footnote-ref], [data-footnote-backref], #footnote-label'

@@ -140,8 +140,7 @@
 }
 
 .output {
-  max-height: 360px;
-  overflow: auto;
+  overflow-x: auto;
   padding: 10px 13px;
   border-top: 1px solid rgb(41 40 39 / 9%);
   background: white;
@@ -151,7 +150,8 @@
 
   pre {
     margin: 0 0 8px;
-    overflow: visible;
+    max-height: 360px;
+    overflow: auto;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 

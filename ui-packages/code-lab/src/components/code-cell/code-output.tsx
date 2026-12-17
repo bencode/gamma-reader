@@ -46,6 +46,15 @@ const OutputValue = ({ output }: { output: CodeLabOutput }) => {
   return <pre className={output.kind === 'stderr' ? styles.stderr : undefined}>{output.text}</pre>
 }
 
+const keyedOutputs = (outputs: readonly CodeLabOutput[]) => {
+  const seen = new Map<string, number>()
+  return outputs.map(output => {
+    const count = (seen.get(output.kind) ?? 0) + 1
+    seen.set(output.kind, count)
+    return { key: `${output.kind}-${count}`, output }
+  })
+}
+
 export const CodeOutput = ({ execution, source }: CodeOutputProps) => {
   if (!execution) return null
   const running = execution.phase === 'loading' || execution.phase === 'running'
@@ -72,9 +81,10 @@ export const CodeOutput = ({ execution, source }: CodeOutputProps) => {
           Execution stopped. The language environment was cleared; run prerequisite cells again.
         </div>
       )}
-      {execution.result?.outputs.map(output => (
-        <OutputValue key={output.kind} output={output} />
-      ))}
+      {execution.result &&
+        keyedOutputs(execution.result.outputs).map(({ key, output }) => (
+          <OutputValue key={key} output={output} />
+        ))}
       {execution.result?.error && (
         <pre className={styles.error} role="alert">
           {execution.result.error}
