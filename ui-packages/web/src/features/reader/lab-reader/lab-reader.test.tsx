@@ -397,4 +397,34 @@ describe('Lab document integration', () => {
     expect(within(cells[1] as HTMLElement).getByText('ok 2')).toBeVisible()
     expect(cells[1]).toHaveAttribute('data-collapsed', 'true')
   })
+
+  it('exposes Reading appearance controls on lab documents and persists shared preferences', async () => {
+    localStorage.removeItem('gamma-reader.markdown-reading-preferences')
+    const file = await writeStoredTextFile(
+      'Appearance.lab.md',
+      ['# Appearance', '```python run id=cell-1\nprint(1)\n```'].join('\n\n'),
+    )
+    render(
+      <MemoryRouter initialEntries={[`/files/${file.id}`]}>
+        <Harness files={[file]} onReady={() => {}} />
+      </MemoryRouter>,
+    )
+
+    const appearanceButton = await screen.findByRole('button', { name: 'Reading appearance' })
+    fireEvent.click(appearanceButton)
+
+    fireEvent.change(screen.getByRole('slider', { name: 'Text size' }), {
+      target: { value: '17' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Full width' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+
+    const article = screen.getByRole('article')
+    expect(article).toHaveStyle({ fontSize: '17px', maxWidth: 'none' })
+    expect(article).toHaveAttribute('data-reading-width', 'full')
+    expect(article.parentElement).toHaveAttribute('data-reading-theme', 'dark')
+    expect(localStorage.getItem('gamma-reader.markdown-reading-preferences')).toBe(
+      JSON.stringify({ fontSize: 17, width: 'full', theme: 'dark' }),
+    )
+  })
 })

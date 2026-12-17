@@ -36,13 +36,20 @@ type PyodideModule = {
   loadPyodide(options: { indexURL: string }): Promise<Pyodide>
 }
 
+export type PythonImage = Readonly<{
+  base64: string
+  width?: number
+}>
+
 export type PythonResult = {
   stdout: string
   stderr: string
   valueText: string | null
   valueHtml: string | null
   valueLatex: string | null
-  imagesPngBase64: string[]
+  valueSvg: string | null
+  valueImage: PythonImage | null
+  imagesPng: PythonImage[]
   error: string | null
 }
 
@@ -54,6 +61,8 @@ const pythonExecutor = `
 import base64
 import importlib.util
 import io
+import math
+import struct
 import sys
 import traceback
 from pyodide.code import eval_code_async
@@ -85,6 +94,14 @@ def _gamma_lab_ensure_cjk_fallback():
         matplotlib.rcParams['font.sans-serif'] = sans
     matplotlib.rcParams['axes.unicode_minus'] = False
 
+def _gamma_lab_png_width(png_bytes, scale):
+    if len(png_bytes) < 24 or png_bytes[:8] != b'\\x89PNG\\r\\n\\x1a\\n':
+        return None
+    pixel_width = struct.unpack('>I', png_bytes[16:20])[0]
+    if pixel_width <= 0 or scale <= 0:
+        return None
+    return max(1, round(pixel_width / scale))
+
 def _gamma_lab_capture_open_figures(captured):
     if 'matplotlib.pyplot' not in sys.modules:
         return
@@ -100,8 +117,21 @@ def _gamma_lab_capture_open_figures(captured):
             warnings.simplefilter('ignore', MatplotlibDeprecationWarning)
             for figure in figures:
                 buffer = io.BytesIO()
-                figure.savefig(buffer, format='png', bbox_inches='tight', dpi=110)
-                captured.append(base64.b64encode(buffer.getvalue()).decode())
+                save_dpi = max(float(figure.dpi or 100.0), 200.0)
+                scale = save_dpi / 100.0
+                figure.savefig(
+                    buffer,
+                    format='png',
+                    bbox_inches='tight',
+                    dpi=save_dpi,
+                    facecolor=figure.get_facecolor(),
+                )
+                png_bytes = buffer.getvalue()
+                entry = {'base64': base64.b64encode(png_bytes).decode('ascii')}
+                width = _gamma_lab_png_width(png_bytes, scale)
+                if width is not None:
+                    entry['width'] = width
+                captured.append(entry)
     finally:
         plt.close('all')
 
@@ -123,17 +153,103 @@ def _gamma_lab_register_cjk_font(path):
     _gamma_lab_ensure_cjk_fallback()
     _gamma_lab_install_show_hook()
 
-def _gamma_lab_latex(value):
-    # Classes carry an unbound _repr_latex_; only instances follow the Jupyter protocol.
-    repr_latex = None if isinstance(value, type) else getattr(value, '_repr_latex_', None)
-    if not callable(repr_latex):
+def _gamma_lab_unwrap_repr(raw):
+    if isinstance(raw, tuple) and len(raw) == 2:
+        return raw[0], raw[1] if isinstance(raw[1], dict) else None
+    return raw, None
+
+def _gamma_lab_positive_width(metadata):
+    if not isinstance(metadata, dict):
         return None
+    width = metadata.get('width')
+    if isinstance(width, bool) or not isinstance(width, (int, float)):
+        return None
+    if not math.isfinite(width) or width <= 0:
+        return None
+    return max(1, round(width))
+
+def _gamma_lab_call_repr(value, method_name):
+    # Classes carry unbound _repr_*_ methods; only instances follow the Jupyter protocol.
+    if isinstance(value, type):
+        return None, None
     try:
-        latex = repr_latex()
+        method = getattr(value, method_name, None)
+        if not callable(method):
+            return None, None
+        raw = method()
     except Exception:
         traceback.print_exc(file=sys.stderr)
+        return None, None
+    if raw is None:
+        return None, None
+    return _gamma_lab_unwrap_repr(raw)
+
+def _gamma_lab_normalize_png_str(raw):
+    candidate = raw.strip()
+    prefix = 'data:image/png;base64,'
+    if candidate.lower().startswith(prefix):
+        candidate = candidate[len(prefix):]
+    compact = ''.join(candidate.split())
+    if not compact:
         return None
-    return latex.strip().strip('$').strip() if isinstance(latex, str) else None
+    try:
+        decoded = base64.b64decode(compact, validate=True)
+    except Exception:
+        return None
+    return compact if len(decoded) > 0 else None
+
+def _gamma_lab_assign_value(value, result):
+    if not isinstance(value, type):
+        try:
+            is_dataframe = hasattr(value, 'to_html') and hasattr(value, 'columns')
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            is_dataframe = False
+        if is_dataframe:
+            try:
+                html = value.to_html(
+                    max_rows=20,
+                    max_cols=12,
+                    classes='code-lab-dataframe',
+                )
+                if isinstance(html, str) and html.strip():
+                    result['valueHtml'] = html
+                    return
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+
+    svg, _svg_meta = _gamma_lab_call_repr(value, '_repr_svg_')
+    if isinstance(svg, str) and svg.strip():
+        result['valueSvg'] = svg
+        return
+
+    png, png_meta = _gamma_lab_call_repr(value, '_repr_png_')
+    encoded_png = None
+    if isinstance(png, (bytes, bytearray, memoryview)) and len(png) > 0:
+        encoded_png = base64.b64encode(bytes(png)).decode('ascii')
+    elif isinstance(png, str):
+        encoded_png = _gamma_lab_normalize_png_str(png)
+    if encoded_png:
+        entry = {'base64': encoded_png}
+        width = _gamma_lab_positive_width(png_meta)
+        if width is not None:
+            entry['width'] = width
+        result['valueImage'] = entry
+        return
+
+    html, _html_meta = _gamma_lab_call_repr(value, '_repr_html_')
+    if isinstance(html, str) and html.strip():
+        result['valueHtml'] = html
+        return
+
+    latex, _latex_meta = _gamma_lab_call_repr(value, '_repr_latex_')
+    if isinstance(latex, str):
+        stripped = latex.strip().strip('$').strip()
+        if stripped:
+            result['valueLatex'] = stripped
+            return
+
+    result['valueText'] = repr(value)
 
 async def _gamma_lab_execute(source):
     global _gamma_lab_active_images
@@ -149,7 +265,9 @@ async def _gamma_lab_execute(source):
         'valueText': None,
         'valueHtml': None,
         'valueLatex': None,
-        'imagesPngBase64': captured_images,
+        'valueSvg': None,
+        'valueImage': None,
+        'imagesPng': captured_images,
         'error': None,
     }
 
@@ -159,22 +277,7 @@ async def _gamma_lab_execute(source):
         value = await eval_code_async(source, globals=_gamma_lab_globals, filename='<cell>')
         _gamma_lab_install_show_hook()
         if value is not None:
-            if hasattr(value, 'to_html') and hasattr(value, 'columns'):
-                try:
-                    result['valueHtml'] = value.to_html(
-                        max_rows=20,
-                        max_cols=12,
-                        classes='code-lab-dataframe',
-                    )
-                except Exception:
-                    traceback.print_exc(file=sys.stderr)
-                    result['valueText'] = repr(value)
-            else:
-                latex = _gamma_lab_latex(value)
-                if latex:
-                    result['valueLatex'] = latex
-                else:
-                    result['valueText'] = repr(value)
+            _gamma_lab_assign_value(value, result)
 
         _gamma_lab_capture_open_figures(captured_images)
     except Exception:
@@ -193,24 +296,49 @@ async def _gamma_lab_execute(source):
 
 const requireString = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-const optionalString = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+const optionalString = (value: unknown): string | null =>
+  typeof value === 'string' && value.length > 0 ? value : null
 
-const stringArray = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+const normalizePythonImage = (value: unknown): PythonImage | null => {
+  if (typeof value === 'string' && value.length > 0) return { base64: value }
+  if (value === null || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  if (typeof record.base64 !== 'string' || record.base64.length === 0) return null
+  const width =
+    typeof record.width === 'number' && Number.isFinite(record.width) && record.width > 0
+      ? Math.max(1, Math.round(record.width))
+      : undefined
+  return width !== undefined ? { base64: record.base64, width } : { base64: record.base64 }
+}
+
+const imageArray = (value: unknown): PythonImage[] =>
+  Array.isArray(value)
+    ? value.map(normalizePythonImage).filter((item): item is PythonImage => item !== null)
+    : []
 
 export const normalizePythonResult = (value: unknown): PythonResult => {
   const record =
     value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  const rawImages = Array.isArray(record.imagesPng) ? record.imagesPng : record.imagesPngBase64
   return {
     stdout: requireString(record.stdout),
     stderr: requireString(record.stderr),
     valueText: optionalString(record.valueText),
     valueHtml: optionalString(record.valueHtml),
     valueLatex: optionalString(record.valueLatex),
-    imagesPngBase64: stringArray(record.imagesPngBase64),
+    valueSvg: optionalString(record.valueSvg),
+    valueImage: normalizePythonImage(record.valueImage),
+    imagesPng: imageArray(rawImages),
     error: optionalString(record.error),
   }
 }
+
+const toImageOutput = (image: PythonImage): CodeLabOutput => ({
+  kind: 'image',
+  mediaType: 'image/png',
+  base64: image.base64,
+  ...(image.width !== undefined ? { width: image.width } : {}),
+})
 
 export const pythonResultToOutputs = (result: PythonResult): CodeLabOutput[] => {
   const outputs: CodeLabOutput[] = []
@@ -219,8 +347,10 @@ export const pythonResultToOutputs = (result: PythonResult): CodeLabOutput[] => 
   if (result.valueText) outputs.push({ kind: 'text', text: result.valueText })
   if (result.valueHtml) outputs.push({ kind: 'html', html: result.valueHtml })
   if (result.valueLatex) outputs.push({ kind: 'latex', latex: result.valueLatex })
-  for (const base64 of result.imagesPngBase64) {
-    outputs.push({ kind: 'image', mediaType: 'image/png', base64 })
+  if (result.valueSvg) outputs.push({ kind: 'svg', svg: result.valueSvg })
+  if (result.valueImage) outputs.push(toImageOutput(result.valueImage))
+  for (const image of result.imagesPng) {
+    outputs.push(toImageOutput(image))
   }
   return outputs
 }

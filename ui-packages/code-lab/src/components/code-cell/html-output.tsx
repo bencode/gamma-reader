@@ -12,7 +12,10 @@ export const HtmlOutput = ({ html }: HtmlOutputProps) => {
     const root = rootRef.current
     if (!root) return
     const template = document.createElement('template')
-    template.innerHTML = DOMPurify.sanitize(html)
+    template.innerHTML = DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ['style'],
+    })
     root.replaceChildren(template.content.cloneNode(true))
   }, [html])
 

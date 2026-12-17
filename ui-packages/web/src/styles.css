@@ -1853,6 +1853,9 @@ svg {
   transform: translateY(-50%);
   transition: transform 0.14s ease;
 }
+.markdown-content summary.markdown-summary:hover {
+  color: inherit;
+}
 .markdown-content details.markdown-details[open] > summary.markdown-summary {
   color: inherit;
   border-bottom: 1px solid var(--line);
@@ -1870,7 +1873,7 @@ svg {
 .markdown-content details.markdown-details > :last-child {
   margin-bottom: 0;
 }
-.markdown-content table {
+.markdown-content table:not([data-lab-cell] *) {
   display: block;
   width: max-content;
   max-width: 100%;
@@ -1878,15 +1881,26 @@ svg {
   border-collapse: collapse;
   font-size: 0.9em;
   line-height: 1.6;
+  font-variant-numeric: tabular-nums;
 }
-.markdown-content :is(th, td) {
+.markdown-content :is(th, td):not([data-lab-cell] *) {
   padding: 8px 12px;
   border: 1px solid var(--line);
   text-align: left;
+  vertical-align: top;
 }
-.markdown-content th {
+.markdown-content th:not([data-lab-cell] *) {
   font-weight: 600;
   background: var(--panel);
+}
+.markdown-content thead th:not([data-lab-cell] *) {
+  border-bottom: 2px solid var(--line);
+}
+.markdown-content tbody tr:nth-child(even):not([data-lab-cell] *) {
+  background: color-mix(in oklch, var(--panel) 55%, transparent);
+}
+.markdown-content tbody tr:hover:not([data-lab-cell] *) {
+  background: color-mix(in oklch, var(--selected) 55%, transparent);
 }
 .markdown-content :is(pre, code),
 .plain-text-body pre {

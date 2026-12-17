@@ -1,10 +1,77 @@
 import { indentWithTab } from '@codemirror/commands'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { Compartment, EditorState, Prec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
+import { tags } from '@lezer/highlight'
 import { basicSetup } from 'codemirror'
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import type { CodeLabLanguage } from '../../types'
 import { loadLanguageExtension } from './language-extension'
+
+const codeLabHighlightStyle = HighlightStyle.define([
+  {
+    tag: [tags.comment, tags.quote],
+    color: 'var(--code-lab-hl-comment, oklch(0.46 0.02 250))',
+    fontStyle: 'italic',
+  },
+  {
+    tag: [tags.keyword, tags.operatorKeyword, tags.definitionKeyword, tags.controlKeyword],
+    color: 'var(--code-lab-hl-keyword, oklch(0.43 0.15 325))',
+  },
+  {
+    tag: [tags.string, tags.special(tags.string), tags.regexp, tags.escape],
+    color: 'var(--code-lab-hl-string, oklch(0.4 0.08 155))',
+  },
+  {
+    tag: [tags.number, tags.bool, tags.null, tags.atom, tags.self, tags.typeName, tags.className],
+    color: 'var(--code-lab-hl-number, oklch(0.43 0.11 65))',
+  },
+  {
+    tag: [
+      tags.function(tags.variableName),
+      tags.function(tags.propertyName),
+      tags.definition(tags.variableName),
+      tags.labelName,
+      tags.tagName,
+    ],
+    color: 'var(--code-lab-hl-title, oklch(0.44 0.12 255))',
+  },
+  {
+    tag: [tags.variableName, tags.propertyName, tags.attributeName],
+    color: 'var(--code-lab-hl-variable, oklch(0.4 0.1 205))',
+  },
+  {
+    tag: [tags.meta, tags.operator, tags.punctuation, tags.bracket],
+    color: 'var(--code-lab-hl-meta, oklch(0.42 0.035 285))',
+  },
+  {
+    tag: [tags.invalid, tags.deleted],
+    color: 'var(--code-lab-hl-invalid, oklch(0.48 0.16 25))',
+  },
+  { tag: tags.emphasis, fontStyle: 'italic' },
+  { tag: tags.strong, fontWeight: '600' },
+  { tag: tags.link, textDecoration: 'underline' },
+])
+
+const codeLabEditorTheme = EditorView.theme({
+  '&': {
+    color: 'var(--code-lab-text, #292827)',
+  },
+  '.cm-content': {
+    caretColor: 'var(--code-lab-text, #292827)',
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--code-lab-text, #292827)',
+  },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
+    {
+      backgroundColor: 'var(--code-lab-selection, rgb(150 52 107 / 16%))',
+    },
+  '&.cm-focused .cm-matchingBracket, .cm-matchingBracket': {
+    backgroundColor: 'var(--code-lab-selection, rgb(150 52 107 / 16%))',
+    outline: '1px solid var(--code-lab-border, rgb(41 40 39 / 15%))',
+  },
+})
 
 type CodeEditorProps = {
   language: CodeLabLanguage
@@ -86,6 +153,8 @@ export const CodeEditor = ({
           doc: sourceRef.current,
           extensions: [
             basicSetup,
+            codeLabEditorTheme,
+            syntaxHighlighting(codeLabHighlightStyle),
             // basicSetup leaves Tab to move focus; Escape then Tab still leaves the editor.
             keymap.of([indentWithTab]),
             EditorView.contentAttributes.of({ 'aria-label': 'Code' }),
