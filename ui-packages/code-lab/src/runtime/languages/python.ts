@@ -1,8 +1,11 @@
 import type { CodeLabExecutionResult, CodeLabOutput } from '../../types'
 import type { LanguageRuntime, RuntimeProgress } from '../protocol'
+import cjkFontUrl from './assets/noto-sans-sc-subset.ttf?url'
 
 const pyodideVersion = '314.0.7'
 const pyodideBaseUrl = `https://cdn.jsdelivr.net/pyodide/v${pyodideVersion}/full/`
+const cjkFontDir = '/usr/share/fonts/gamma-lab'
+const cjkFontPath = `${cjkFontDir}/noto-sans-sc-subset.ttf`
 
 type PyProxy = {
   toJs(options: { dict_converter: typeof Object.fromEntries }): unknown
@@ -20,6 +23,10 @@ type Pyodide = {
     options: { messageCallback: (message: string) => void },
   ): Promise<void>
   runPython(source: string): unknown
+  FS: {
+    mkdirTree(path: string): void
+    writeFile(path: string, data: Uint8Array): void
+  }
   globals: {
     get(name: string): unknown
   }
@@ -29,18 +36,19 @@ type PyodideModule = {
   loadPyodide(options: { indexURL: string }): Promise<Pyodide>
 }
 
-type PythonResult = {
+export type PythonResult = {
   stdout: string
   stderr: string
   valueText: string | null
   valueHtml: string | null
   valueLatex: string | null
-  imagePngBase64: string | null
+  imagesPngBase64: string[]
   error: string | null
 }
 
 let pyodide: Pyodide | null = null
 let initialization: Promise<Pyodide> | null = null
+let cjkFontRegistration: Promise<void> | null = null
 
 const pythonExecutor = `
 import base64
@@ -50,6 +58,35 @@ import traceback
 from pyodide.code import eval_code_async
 
 _gamma_lab_globals = {'__name__': '__main__'}
+_gamma_lab_cjk_font_name = None
+
+def _gamma_lab_ensure_cjk_fallback():
+    if not _gamma_lab_cjk_font_name:
+        return
+    if 'matplotlib' not in sys.modules:
+        return
+    import matplotlib
+    sans = matplotlib.rcParams.get('font.sans-serif')
+    if isinstance(sans, str):
+        sans = [sans]
+    else:
+        sans = list(sans) if sans is not None else []
+    if _gamma_lab_cjk_font_name not in sans:
+        try:
+            dejavu_index = sans.index('DejaVu Sans')
+            sans.insert(dejavu_index, _gamma_lab_cjk_font_name)
+        except ValueError:
+            sans.insert(0, _gamma_lab_cjk_font_name)
+        matplotlib.rcParams['font.sans-serif'] = sans
+    matplotlib.rcParams['axes.unicode_minus'] = False
+
+def _gamma_lab_register_cjk_font(path):
+    global _gamma_lab_cjk_font_name
+    import matplotlib.font_manager as fm
+    import matplotlib.pyplot
+    fm.fontManager.addfont(path)
+    _gamma_lab_cjk_font_name = fm.FontProperties(fname=path).get_name()
+    _gamma_lab_ensure_cjk_fallback()
 
 def _gamma_lab_latex(value):
     # Classes carry an unbound _repr_latex_; only instances follow the Jupyter protocol.
@@ -63,22 +100,50 @@ def _gamma_lab_latex(value):
         return None
     return latex.strip().strip('$').strip() if isinstance(latex, str) else None
 
+def _gamma_lab_capture_open_figures(captured):
+    if 'matplotlib.pyplot' not in sys.modules:
+        return
+    import matplotlib.pyplot as plt
+    import warnings
+    from matplotlib import MatplotlibDeprecationWarning
+    _gamma_lab_ensure_cjk_fallback()
+    figures = [plt.figure(number) for number in plt.get_fignums()]
+    if not figures:
+        return
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', MatplotlibDeprecationWarning)
+            for figure in figures:
+                buffer = io.BytesIO()
+                figure.savefig(buffer, format='png', bbox_inches='tight', dpi=110)
+                captured.append(base64.b64encode(buffer.getvalue()).decode())
+    finally:
+        plt.close('all')
+
 async def _gamma_lab_execute(source):
     stdout_buffer = io.StringIO()
     stderr_buffer = io.StringIO()
     previous_stdout, previous_stderr = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = stdout_buffer, stderr_buffer
+    captured_images = []
     result = {
         'stdout': '',
         'stderr': '',
         'valueText': None,
         'valueHtml': None,
         'valueLatex': None,
-        'imagePngBase64': None,
+        'imagesPngBase64': captured_images,
         'error': None,
     }
 
+    previous_show = None
+    pyplot_module = sys.modules.get('matplotlib.pyplot')
+    if pyplot_module is not None:
+        previous_show = pyplot_module.show
+        pyplot_module.show = lambda *_args, **_kwargs: _gamma_lab_capture_open_figures(captured_images)
+
     try:
+        _gamma_lab_ensure_cjk_fallback()
         value = await eval_code_async(source, globals=_gamma_lab_globals, filename='<cell>')
         if value is not None:
             if hasattr(value, 'to_html') and hasattr(value, 'columns'):
@@ -98,25 +163,12 @@ async def _gamma_lab_execute(source):
                 else:
                     result['valueText'] = repr(value)
 
-        try:
-            import matplotlib.pyplot as plt
-            import warnings
-            from matplotlib import MatplotlibDeprecationWarning
-            figures = [plt.figure(number) for number in plt.get_fignums()]
-            try:
-                if figures:
-                    buffer = io.BytesIO()
-                    with warnings.catch_warnings():
-                        warnings.simplefilter('ignore', MatplotlibDeprecationWarning)
-                        figures[-1].savefig(buffer, format='png', bbox_inches='tight', dpi=110)
-                    result['imagePngBase64'] = base64.b64encode(buffer.getvalue()).decode()
-            finally:
-                plt.close('all')
-        except ImportError:
-            pass
+        _gamma_lab_capture_open_figures(captured_images)
     except Exception:
         result['error'] = traceback.format_exc()
     finally:
+        if pyplot_module is not None and previous_show is not None:
+            pyplot_module.show = previous_show
         sys.stdout, sys.stderr = previous_stdout, previous_stderr
         result['stdout'] = stdout_buffer.getvalue()
         result['stderr'] = stderr_buffer.getvalue()
@@ -128,17 +180,69 @@ const requireString = (value: unknown): string => (typeof value === 'string' ? v
 
 const optionalString = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 
-const normalizePythonResult = (value: unknown): PythonResult => {
+const stringArray = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+
+export const normalizePythonResult = (value: unknown): PythonResult => {
   const record =
     value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  const images = stringArray(record.imagesPngBase64)
+  if (images.length === 0) {
+    const legacy = optionalString(record.imagePngBase64)
+    if (legacy) images.push(legacy)
+  }
   return {
     stdout: requireString(record.stdout),
     stderr: requireString(record.stderr),
     valueText: optionalString(record.valueText),
     valueHtml: optionalString(record.valueHtml),
     valueLatex: optionalString(record.valueLatex),
-    imagePngBase64: optionalString(record.imagePngBase64),
+    imagesPngBase64: images,
     error: optionalString(record.error),
+  }
+}
+
+export const pythonResultToOutputs = (result: PythonResult): CodeLabOutput[] => {
+  const outputs: CodeLabOutput[] = []
+  if (result.stdout) outputs.push({ kind: 'stdout', text: result.stdout })
+  if (result.stderr) outputs.push({ kind: 'stderr', text: result.stderr })
+  if (result.valueText) outputs.push({ kind: 'text', text: result.valueText })
+  if (result.valueHtml) outputs.push({ kind: 'html', html: result.valueHtml })
+  if (result.valueLatex) outputs.push({ kind: 'latex', latex: result.valueLatex })
+  for (const base64 of result.imagesPngBase64) {
+    outputs.push({ kind: 'image', mediaType: 'image/png', base64 })
+  }
+  return outputs
+}
+
+export const needsMatplotlibFont = (source: string): boolean =>
+  /\b(?:matplotlib|mpl_toolkits|seaborn|pylab)\b/.test(source)
+
+const ensureMatplotlibCjkFont = async (
+  runtime: Pyodide,
+  source: string,
+  progress: RuntimeProgress,
+): Promise<void> => {
+  if (cjkFontRegistration) return cjkFontRegistration
+  const imported = Boolean(runtime.runPython("'matplotlib' in __import__('sys').modules"))
+  if (!imported && !needsMatplotlibFont(source)) return
+
+  cjkFontRegistration = (async () => {
+    progress('Loading CJK font for charts…')
+    const url = new URL(cjkFontUrl, self.location.href)
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`HTTP ${response.status} loading ${url.pathname}`)
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    runtime.FS.mkdirTree(cjkFontDir)
+    runtime.FS.writeFile(cjkFontPath, bytes)
+    runtime.runPython(`_gamma_lab_register_cjk_font(${JSON.stringify(cjkFontPath)})`)
+  })()
+
+  try {
+    await cjkFontRegistration
+  } catch (error) {
+    cjkFontRegistration = null
+    console.warn('Unable to load CJK font for matplotlib', error)
   }
 }
 
@@ -188,6 +292,8 @@ const runPython = async (
     console.error('Pyodide could not preload one or more imported packages', error)
   }
 
+  await ensureMatplotlibCjkFont(runtime, source, progress)
+
   progress('Running Python…', 'running')
   const proxy = await executePython(runtime, source)
   let rawResult: unknown
@@ -198,16 +304,7 @@ const runPython = async (
   }
 
   const result = normalizePythonResult(rawResult)
-  const outputs: CodeLabOutput[] = []
-  if (result.stdout) outputs.push({ kind: 'stdout', text: result.stdout })
-  if (result.stderr) outputs.push({ kind: 'stderr', text: result.stderr })
-  if (result.valueText) outputs.push({ kind: 'text', text: result.valueText })
-  if (result.valueHtml) outputs.push({ kind: 'html', html: result.valueHtml })
-  if (result.valueLatex) outputs.push({ kind: 'latex', latex: result.valueLatex })
-  if (result.imagePngBase64) {
-    outputs.push({ kind: 'image', mediaType: 'image/png', base64: result.imagePngBase64 })
-  }
-  return { outputs, error: result.error }
+  return { outputs: pythonResultToOutputs(result), error: result.error }
 }
 
 export const pythonRuntime: LanguageRuntime = { run: runPython }

@@ -7,9 +7,9 @@ import {
 } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
-import rehypeKatex from 'rehype-katex'
 import type { PluggableList } from 'unified'
 import 'katex/dist/katex.min.css'
+import { rehypeKatex } from '../formats/markdown-katex'
 import { markdownPlugins, normalizeMath } from '../formats/markdown-math'
 import { imagePlaceholder } from '../formats/markdown-text'
 import { markdownHighlightLanguages } from './markdown-highlight-languages'
@@ -17,7 +17,7 @@ import { MarkdownImage, type MarkdownImageContext } from './markdown-image'
 import { MermaidDiagram } from './mermaid-diagram'
 
 const rehypePlugins: PluggableList = [
-  [rehypeKatex, { trust: false }],
+  rehypeKatex,
   [
     rehypeHighlight,
     {
@@ -90,6 +90,12 @@ const createComponents = (variant: MarkdownVariant, images?: MarkdownImageContex
     <MarkdownAnchor href={href} id={id} aria-label={label} variant={variant}>
       {children}
     </MarkdownAnchor>
+  ),
+  details: ({ node: _node, className, ...props }) => (
+    <details {...props} className={['markdown-details', className].filter(Boolean).join(' ')} />
+  ),
+  summary: ({ node: _node, className, ...props }) => (
+    <summary {...props} className={['markdown-summary', className].filter(Boolean).join(' ')} />
   ),
 })
 

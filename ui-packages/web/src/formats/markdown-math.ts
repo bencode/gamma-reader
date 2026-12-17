@@ -3,6 +3,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { type PluggableList, type Plugin, unified } from 'unified'
+import { remarkDetails } from './markdown-details'
 
 const sourceParser = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
 const codeRanges = (node: Root | RootContent): [number, number][] => {
@@ -91,4 +92,4 @@ const markSources: Plugin<[], Root> = () => (tree, file) => {
   visit(tree)
 }
 
-export const markdownPlugins: PluggableList = [remarkGfm, remarkMath, markSources]
+export const markdownPlugins: PluggableList = [remarkGfm, remarkMath, remarkDetails, markSources]

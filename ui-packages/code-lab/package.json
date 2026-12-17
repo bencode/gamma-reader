@@ -21,7 +21,7 @@
     "biwascheme": "^0.8.3",
     "codemirror": "^6.0.2",
     "dompurify": "^3.4.15",
-    "katex": "^0.18.7",
+    "katex": "^0.19.1",
     "lucide-react": "^1.46.0",
     "sucrase": "^3.35.1"
   },
